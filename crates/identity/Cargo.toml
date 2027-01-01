@@ -1,0 +1,16 @@
+[package]
+name = "elembra-identity"
+edition = "2021"
+version = "0.1.0-alpha.1"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+elembra-core = { path = "../core" }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-native-roots", "postgres", "uuid"] }
+tokio = { version = "1.52", features = ["rt-multi-thread", "macros","sync"] }
+uuid = { version = "1.23", features = ["v4"] }
+getrandom = "0.4"
+sha2 = "0.11"
+thiserror = "2"
+hex = "0.4"
