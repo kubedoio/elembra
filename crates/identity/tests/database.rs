@@ -189,6 +189,21 @@ async fn isolation_and_lifecycle() {
         authenticate(&pool, b, other.expose()).await,
         Err(Error::Denied)
     );
+    let session = login(&pool, a, "user", password()).await.unwrap();
+    let replacement = Uuid::new_v4().to_string();
+    reset_password(&admin, a, "user", replacement.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        authenticate(&pool, a, session.expose()).await,
+        Err(Error::Denied)
+    );
+    assert!(matches!(
+        login(&pool, a, "user", password()).await,
+        Err(Error::Denied)
+    ));
+    login(&pool, a, "user", replacement).await.unwrap();
+    reset_password(&admin, a, "user", password()).await.unwrap();
     let key = [9; 32];
     let setup = factors::enroll(&admin, a, "user", &key).await.unwrap();
     let totp = totp_rs::TOTP::from_url(&setup.uri).unwrap();

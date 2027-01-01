@@ -9,3 +9,7 @@ GRANT SELECT,INSERT ON elembra.items,elembra.versions,elembra.grants TO :"runtim
 GRANT UPDATE(revision,modified_at,name,parent,trashed) ON elembra.items TO :"runtime";
 GRANT UPDATE(revoked) ON elembra.grants TO :"runtime";
 GRANT INSERT ON elembra.events TO :"runtime";
+GRANT SELECT, INSERT ON elembra.groups, elembra.memberships TO :"runtime";
+GRANT DELETE ON elembra.memberships TO :"runtime";
+GRANT UPDATE(attempts,locked_until) ON elembra.grants TO :"runtime";
+GRANT INSERT ON elembra.membership_events TO :"runtime";
