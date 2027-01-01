@@ -21,6 +21,22 @@
   import FolderInput from "@lucide/svelte/icons/folder-input";
   import UserPlus from "@lucide/svelte/icons/user-plus";
   import "./workspace.css";
+  let shared = null,
+    linkPassword = "",
+    shareType = "recipient",
+    remove = false;
+  async function getShared() {
+    const resp = await api("public", "POST", {
+      ...shared,
+      password: linkPassword,
+    });
+    const hex = resp.headers.get("x-name-hex");
+    const name = new TextDecoder().decode(
+      Uint8Array.from(hex.match(/../g), (n) => parseInt(n, 16)),
+    );
+    download(await resp.blob(), name);
+    linkPassword = "";
+  }
   let sso = false,
     template = "Blank";
   const templates = {
@@ -117,17 +133,11 @@
       .then((c) => c.oidc)
       .catch(() => false);
     tenant = localStorage.getItem("elembra.tenant") || "";
-    if (location.hash.startsWith("#share=")) {
-      const [t, token] = location.hash.slice(7).split(".");
+    if (/^#(locked|share)=/.test(location.hash)) {
+      const locked = location.hash.startsWith("#locked=");
+      const [t, token] = location.hash.split("=")[1].split(".");
+      shared = { tenant: t, token, locked };
       history.replaceState(null, "", "/");
-      await run(async () => {
-        const resp = await api("public", "POST", { tenant: t, token });
-        const hex = resp.headers.get("x-name-hex");
-        const name = new TextDecoder().decode(
-          Uint8Array.from(hex.match(/../g), (n) => parseInt(n, 16)),
-        );
-        download(await resp.blob(), name);
-      });
     } else {
       try {
         await refresh();
@@ -207,6 +217,8 @@
     err = "";
     template = "Blank";
     action = type;
+    shareType = "recipient";
+    remove = false;
     selected = i;
     link = "";
     person = "";
@@ -241,6 +253,12 @@
     if (action === "Move")
       return change(selected, "move", { parent: value || null });
     if (action === "Share") return grant(false);
+    if (action === "Groups") {
+      await api("groups", "POST", { group: value, username: person, remove });
+      modal.close();
+      await refresh();
+      return;
+    }
     if (action === "Add member") {
       await api("members", "POST", { username: person, password: secret });
       secret = "";
@@ -251,10 +269,14 @@
     const result = await api(
       "items/" + selected.id + "/shares",
       "POST",
-      isPublic ? { public: true } : { public: false, recipient: value },
+      isPublic
+        ? { public: true, password: secret || undefined }
+        : { public: false, [shareType]: value },
     );
-    if (isPublic) link = result.link;
-    else modal.close();
+    if (isPublic) {
+      link = result.link;
+      secret = "";
+    } else modal.close();
     await refresh();
   }
   async function restore(revision) {
@@ -286,7 +308,28 @@
 
 <svelte:head><title>Elembra · Workspace</title></svelte:head>
 <svelte:window on:beforeunload={handleUnload} />
-{#if ready && !me}
+{#if ready && shared}
+  <main class="signin">
+    <form on:submit|preventDefault={() => run(getShared)}>
+      <div class="brand"><img src="/mark.svg" alt="" />Elembra</div>
+      <h1>Shared document</h1>
+      {#if shared.locked}<label>
+          Link password<input
+            type="password"
+            required
+            bind:value={linkPassword}
+            autocomplete="off"
+          />
+        </label>{/if}
+      <button class="primary" disabled={busy}><Download />Download</button>
+      {#if err}<p role="alert">
+          Check the link and password. The link may be expired or temporarily
+          locked.
+        </p>{/if}
+      <a href="/">Go to workspace</a>
+    </form>
+  </main>
+{:else if ready && !me}
   <main class="signin">
     <form on:submit|preventDefault={() => run(signIn)}>
       <div class="brand"><img src="/mark.svg" alt="" />Elembra</div>
@@ -350,6 +393,8 @@
             on:click={() => run(() => promptFor("Add member", selected))}
           >
             <UserPlus />Add member
+          </button><button on:click={() => run(() => promptFor("Groups"))}>
+            <Users />Groups
           </button>{/if}
         <button
           on:click={() =>
@@ -588,6 +633,20 @@
                 </option>{/each}
             </select>
           </label>
+        {:else if action === "Groups"}
+          <label>
+            Membership<select bind:value={remove}>
+              <option value={false}>Add to group</option><option value={true}>
+                Remove from group
+              </option>
+            </select>
+          </label>
+          <label>Group name<input bind:value required maxlength="63" /></label>
+          <label>Username<input required bind:value={person} /></label>
+          <small>
+            Adding the first member creates the group. Members can read all
+            active group shares.
+          </small>
         {:else if action === "Add member"}<label>
             Username<input required bind:value={person} />
           </label><label>
@@ -598,17 +657,43 @@
               bind:value={secret}
             />
           </label>
-        {:else}<label>
-            {action === "Share" ? "Workspace username" : "Name"}<input
-              bind:value
-              required
-            />
+        {:else}
+          {#if action === "Share"}<label>
+              Share with<select bind:value={shareType}>
+                <option value="recipient">Workspace member</option><option
+                  value="group"
+                >
+                  Group
+                </option>
+              </select>
+            </label>{/if}<label>
+            {action === "Share"
+              ? shareType === "group"
+                ? "Group name"
+                : "Username"
+              : "Name"}<input bind:value required />
           </label>{/if}
         <button class="primary" disabled={busy}>
-          {action === "Share" ? "Share read-only · 7 days" : action}
+          {action === "Groups"
+            ? "Update membership"
+            : action === "Share"
+              ? "Share read-only · 7 days"
+              : action}
         </button>
         {#if action === "Share"}
-          <button type="button" on:click={() => run(() => grant(true))}>
+          <label>
+            Optional link password<input
+              type="password"
+              autocomplete="new-password"
+              placeholder="15 or more characters"
+              bind:value={secret}
+            />
+          </label>
+          <button
+            type="button"
+            disabled={busy || (secret.length > 0 && secret.length < 15)}
+            on:click={() => run(() => grant(true))}
+          >
             Create public link · 7 days
           </button>
           {#if link}<input

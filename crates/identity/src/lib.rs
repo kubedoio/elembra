@@ -300,3 +300,43 @@ pub async fn authorized(pool: &PgPool, tenant: Uuid, token: &str) -> Result<(Tx,
     let principal = resolve(&mut tx, tenant, token).await?;
     Ok((tx, principal))
 }
+
+/// Replace a local password using the operator pool. Existing factors stay in force.
+pub async fn reset_password(
+    operator: &PgPool,
+    tenant: Uuid,
+    username: &str,
+    password: String,
+) -> Result<()> {
+    let (login, hash) = enrollment(username, password).await?;
+    let mut tx = scoped(operator, tenant).await?;
+    let rows = sqlx::query(
+        "UPDATE elembra.accounts SET password_hash=$3,failures=0,locked_until=NULL
+      WHERE tenant_id=$1 AND login=$2 AND active AND issuer IS NULL",
+    )
+    .bind(tenant)
+    .bind(login)
+    .bind(hash)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if rows != 1 {
+        return Err(Error::Invalid);
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn protect_link(password: String) -> Result<String> {
+    if password.chars().count() < 15 || password.len() > 1024 {
+        return Err(Error::Invalid);
+    }
+    blocking(move || PasswordHasher::hash(&password).map_err(|_| Error::Unavailable)).await
+}
+
+pub async fn check_link(password: String, hash: String) -> Result<bool> {
+    if password.len() > 1024 {
+        return Ok(false);
+    }
+    blocking(move || Ok(PasswordHasher::verify(&password, &hash).unwrap_or(false))).await
+}

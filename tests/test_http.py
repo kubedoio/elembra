@@ -182,3 +182,51 @@ class Web(unittest.TestCase):
         self.call("GET", "/api/items/" + file, None, owner, 503)
         self.call("POST", "/api/logout", None, owner, 204)
         self.call("GET", "/api/items", None, owner, 401)
+
+    def test_group_and_password_links(self):
+        owner = self.login(self.a)
+        outside = self.login(self.b)
+        self.call(
+            "POST",
+            "/api/members",
+            {"username": "guest", "password": self.password},
+            owner,
+        )
+        guest = self.login(self.a, "guest")
+        item = (
+            "/api/items/"
+            + self.call(
+                "POST", "/api/items?kind=note&name=Private.md", b"team plan", owner
+            )["id"]
+        )
+        group = {"group": "Ops", "username": "guest", "remove": False}
+        self.call("POST", "/api/groups", group, guest, 403)
+        self.call("POST", "/api/groups", group, owner, 204)
+        self.call("POST", item + "/shares", {"public": False, "group": "ops"}, owner)
+        self.assertEqual(self.call("GET", item, None, guest), b"team plan")
+        self.assertEqual(
+            len(self.call("GET", "/api/items?q=team", None, guest)["items"]), 1
+        )
+        self.call("GET", item, None, outside, 404)
+        self.call("POST", "/api/groups", {**group, "remove": True}, owner, 204)
+        self.call("GET", item, None, guest, 404)
+        self.assertFalse(self.call("GET", "/api/items?q=team", None, guest)["items"])
+        self.call(
+            "POST", item + "/shares", {"public": True, "password": "short"}, owner, 400
+        )
+        grant = {"public": True, "password": secrets.token_hex(18)}
+        link = self.call("POST", item + "/shares", grant, owner)["link"]
+        self.assertIn("#locked=", link)
+        access = {"tenant": self.a, "token": link.split(".")[-1]}
+        self.call("POST", "/api/public", access, status=404)
+        self.assertEqual(
+            self.call("POST", "/api/public", {**access, "password": grant["password"]}),
+            b"team plan",
+        )
+        for _ in range(5):
+            self.call(
+                "POST", "/api/public", {**access, "password": "wrong"}, status=404
+            )
+        self.call(
+            "POST", "/api/public", {**access, "password": grant["password"]}, status=404
+        )

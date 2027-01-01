@@ -18,6 +18,7 @@ use std::{collections::HashMap, env, sync::Arc, time::Instant};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 mod documents;
+mod groups;
 
 type Tx = Transaction<'static, Postgres>;
 type Result<T> = std::result::Result<T, Failure>;
@@ -236,6 +237,18 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         println!("{t}");
         return Ok(());
     }
+    if args.len() == 4 && args[1] == "reset-password" {
+        let mut password = String::new();
+        std::io::stdin().read_line(&mut password)?;
+        identity::reset_password(
+            &db,
+            args[2].parse()?,
+            &args[3],
+            password.trim_end_matches(['\r', '\n']).into(),
+        )
+        .await?;
+        return Ok(());
+    }
     let mut key = [0; 32];
     hex::decode_to_slice(required("FACTOR_KEY"), &mut key)?;
     if args.len() == 4 && args[1] == "enroll" {
@@ -295,6 +308,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .route("/api/login", post(login))
         .route("/api/logout", post(logout))
         .route("/api/members", post(add_member))
+        .route("/api/groups", post(groups::change))
         .route("/api/members/{id}/disable", post(disable_member))
         .route("/api/oidc/{tenant}", post(begin))
         .route("/oidc/callback", get(callback))

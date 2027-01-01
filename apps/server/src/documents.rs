@@ -92,7 +92,7 @@ async fn list(
     let rows:Vec<Entry>=sqlx::query_as("WITH visible AS (
         SELECT i.*,i.owner_id=$2 AS owned,coalesce(v.size,0) AS size,v.body,
         EXISTS(SELECT 1 FROM elembra.grants g WHERE g.tenant_id=i.tenant_id AND g.item=i.id
-        AND (i.owner_id=$2 OR g.recipient=$2) AND NOT g.revoked AND g.expires_at>now()) AS shared
+        AND (i.owner_id=$2 OR g.recipient=$2 OR elembra.in_group($1,g.group_id,$2)) AND NOT g.revoked AND g.expires_at>clock_timestamp()) AS shared
         FROM elembra.items i LEFT JOIN elembra.versions v ON (i.tenant_id,i.id,i.revision)=(v.tenant_id,v.item,v.revision)
         WHERE i.tenant_id=$1 AND EXISTS(SELECT 1 FROM elembra.accounts o WHERE o.tenant_id=i.tenant_id AND o.account_id=i.owner_id AND o.active))
         SELECT id,name,CASE WHEN owned THEN parent END AS parent,kind,revision,trashed,owned,size,shared
@@ -273,7 +273,7 @@ async fn read(
         ON v.tenant_id=i.tenant_id AND v.item=i.id AND v.revision=coalesce($4,i.revision)
         WHERE i.tenant_id=$1 AND i.id=$2 AND NOT i.trashed AND EXISTS(SELECT 1 FROM elembra.accounts o WHERE o.tenant_id=i.tenant_id AND o.account_id=i.owner_id AND o.active) AND
         (i.owner_id=$3 OR ($4 IS NULL AND EXISTS (SELECT 1 FROM elembra.grants g WHERE g.item=i.id AND g.tenant_id=$1
-        AND g.recipient=$3 AND NOT g.revoked AND g.expires_at>now())))")
+        AND (g.recipient=$3 OR elembra.in_group($1,g.group_id,$3)) AND NOT g.revoked AND g.expires_at>clock_timestamp())))")
         .bind(x.t).bind(id).bind(x.u).bind(q.revision).fetch_optional(&mut *x.tx).await?.ok_or(MISSING)?;
     let bytes = verified(&a, x.t, &hash, size).await?;
     x.finish(id, "read").await?;
@@ -292,6 +292,8 @@ fn attachment(bytes: Bytes) -> Response {
 #[derive(Deserialize)]
 struct Grant {
     recipient: Option<String>,
+    group: Option<String>,
+    password: Option<String>,
     public: bool,
 }
 async fn share(
@@ -302,23 +304,46 @@ async fn share(
 ) -> Result<Json<Value>> {
     let mut x = Access::new(&a, &h).await?;
     let item = x.owner(id).await?;
-    if item.trashed || item.kind == "folder" || g.public == g.recipient.is_some() {
+    if item.trashed
+        || item.kind == "folder"
+        || usize::from(g.public)
+            + usize::from(g.recipient.is_some())
+            + usize::from(g.group.is_some())
+            != 1
+        || (!g.public && g.password.is_some())
+    {
         return Err(BAD);
     }
+    let protected = g.password.is_some();
+    let password = match g.password {
+        Some(value) => Some(identity::protect_link(value).await?),
+        None => None,
+    };
+    let mut group: Option<Uuid> = None;
     let mut token = None;
     let mut who: Option<Uuid> = None;
     if let Some(login) = g.recipient {
         who=Some(sqlx::query_scalar("SELECT account_id FROM elembra.accounts WHERE tenant_id=$1 AND login=$2 AND account_id<>$3 AND active")
             .bind(x.t).bind(login.to_ascii_lowercase()).bind(x.u).fetch_optional(&mut *x.tx).await?.ok_or(MISSING)?);
+    } else if let Some(name) = g.group {
+        group = Some(
+            sqlx::query_scalar("SELECT id FROM elembra.groups WHERE tenant_id=$1 AND name=$2")
+                .bind(x.t)
+                .bind(name.to_ascii_lowercase())
+                .fetch_optional(&mut *x.tx)
+                .await?
+                .ok_or(MISSING)?,
+        );
     } else {
         token = Some(random()?)
     }
     let digest = token
         .as_ref()
         .map(|s| Sha256::digest(s.as_bytes()).to_vec());
-    sqlx::query("INSERT INTO elembra.grants(tenant_id,id,item,recipient,digest,expires_at) VALUES($1,$2,$3,$4,$5,now()+interval '7 days')")
-        .bind(x.t).bind(Uuid::new_v4()).bind(id).bind(who).bind(digest).execute(&mut *x.tx).await?;
-    let link = token.map(|s| format!("{}/#share={}.{s}", a.origin, x.t));
+    sqlx::query("INSERT INTO elembra.grants(tenant_id,id,item,recipient,digest,group_id,password_hash,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,now()+interval '7 days')")
+        .bind(x.t).bind(Uuid::new_v4()).bind(id).bind(who).bind(digest).bind(group).bind(password).execute(&mut *x.tx).await?;
+    let fragment = if protected { "locked" } else { "share" };
+    let link = token.map(|s| format!("{}/#{fragment}={}.{s}", a.origin, x.t));
     x.finish(id, "share").await?;
     Ok(Json(json!({"link":link})))
 }
@@ -343,6 +368,7 @@ async fn revoke(State(a): State<Shared>, h: HeaderMap, Path(id): Path<Uuid>) -> 
 struct Public {
     tenant: Uuid,
     token: String,
+    password: Option<String>,
 }
 async fn public(State(a): State<Shared>, Json(p): Json<Public>) -> Result<Response> {
     if p.token.len() != 64 {
@@ -353,14 +379,36 @@ async fn public(State(a): State<Shared>, Json(p): Json<Public>) -> Result<Respon
         .bind(p.tenant.to_string())
         .execute(&mut *tx)
         .await?;
+    let digest = Sha256::digest(p.token.as_bytes()).to_vec();
+    let (grant, protection): (Uuid, Option<String>) = sqlx::query_as(
+        "SELECT id,password_hash FROM elembra.grants
+        WHERE tenant_id=$1 AND digest=$2 AND NOT revoked AND expires_at>clock_timestamp()
+        AND (locked_until IS NULL OR locked_until<=clock_timestamp()) FOR UPDATE",
+    )
+    .bind(p.tenant)
+    .bind(&digest)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(MISSING)?;
+    if let Some(stored) = protection {
+        let valid = identity::check_link(p.password.unwrap_or_default(), stored).await?;
+        sqlx::query("UPDATE elembra.grants SET attempts=CASE WHEN $3 THEN 0 ELSE (attempts+1)%5 END,
+          locked_until=CASE WHEN NOT $3 AND attempts=4 THEN clock_timestamp()+interval '15 minutes' END
+          WHERE tenant_id=$1 AND id=$2")
+          .bind(p.tenant).bind(grant).bind(valid).execute(&mut *tx).await?;
+        if !valid {
+            tx.commit().await?;
+            return Err(MISSING);
+        }
+    }
     let (id,hash,size,name):(Uuid,String,i64,String)=sqlx::query_as("SELECT i.id,v.hash,v.size,i.name FROM elembra.grants g
         JOIN elembra.items i ON i.id=g.item AND i.tenant_id=g.tenant_id
         JOIN elembra.tenants t ON t.tenant_id=i.tenant_id
         JOIN elembra.accounts u ON u.tenant_id=i.tenant_id AND u.account_id=i.owner_id
         JOIN elembra.versions v ON v.item=i.id AND v.tenant_id=i.tenant_id AND v.revision=i.revision
-        WHERE g.tenant_id=$1 AND g.digest=$2 AND g.recipient IS NULL AND g.expires_at>now() AND NOT g.revoked
+        WHERE g.tenant_id=$1 AND g.digest=$2 AND g.recipient IS NULL AND g.expires_at>clock_timestamp() AND NOT g.revoked
         AND NOT i.trashed AND t.active AND u.active")
-        .bind(p.tenant).bind(Sha256::digest(p.token.as_bytes()).to_vec()).fetch_optional(&mut *tx).await?.ok_or(MISSING)?;
+        .bind(p.tenant).bind(digest).fetch_optional(&mut *tx).await?.ok_or(MISSING)?;
     let bytes = verified(&a, p.tenant, &hash, size).await?;
     audit(&mut tx, p.tenant, None, id, "public-read").await?;
     tx.commit().await?;
