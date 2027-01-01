@@ -189,6 +189,38 @@ async fn isolation_and_lifecycle() {
         authenticate(&pool, b, other.expose()).await,
         Err(Error::Denied)
     );
+    let key = [9; 32];
+    let setup = factors::enroll(&admin, a, "user", &key).await.unwrap();
+    let totp = totp_rs::TOTP::from_url(&setup.uri).unwrap();
+
+    assert!(matches!(
+        login(&pool, a, "user", password()).await,
+        Err(Error::Denied)
+    ));
+    if std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() % 30 >= 27 {
+        std::thread::sleep(std::time::Duration::from_secs(4));
+    }
+    let code = totp.generate_current().unwrap();
+    login_with_factor(&pool, a, "user", password(), Some((&key, &code)))
+        .await
+        .unwrap();
+    assert!(matches!(
+        login_with_factor(&pool, a, "user", password(), Some((&key, &code))).await,
+        Err(Error::Denied)
+    ));
+    let recovery = &setup.recovery_codes[0];
+    login_with_factor(&pool, a, "user", password(), Some((&key, recovery)))
+        .await
+        .unwrap();
+    assert!(matches!(
+        login_with_factor(&pool, a, "user", password(), Some((&key, recovery))).await,
+        Err(Error::Denied)
+    ));
+    tenant_update(&admin,a,"UPDATE elembra.accounts SET issuer='https://id.example.invalid',subject='123' WHERE tenant_id=$1 AND role='manager'").await;
+    assert!(matches!(
+        login(&pool, a, "admin", password()).await,
+        Err(Error::Denied)
+    ));
     pool.close().await;
     admin.close().await;
 }

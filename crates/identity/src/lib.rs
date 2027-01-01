@@ -6,6 +6,9 @@ use sqlx::{PgPool, Postgres, Transaction};
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
+pub mod factors;
+pub mod federated;
+
 static HASH_SLOTS: Semaphore = Semaphore::const_new(4);
 
 #[derive(Debug, thiserror::Error, PartialEq)]
@@ -134,13 +137,23 @@ pub async fn login(
     username: &str,
     password: String,
 ) -> Result<Session> {
+    login_with_factor(pool, tenant, username, password, None).await
+}
+
+pub async fn login_with_factor(
+    pool: &PgPool,
+    tenant: Uuid,
+    username: &str,
+    password: String,
+    proof: Option<(&[u8; 32], &str)>,
+) -> Result<Session> {
     if username.len() > 128 || password.len() > 1024 {
         return Err(Error::Denied);
     }
     let mut tx = scoped(pool, tenant).await?;
     let row: Option<(Uuid, String, bool)> = sqlx::query_as(
         "SELECT a.account_id,a.password_hash,
-          a.active AND t.active AND (a.locked_until IS NULL OR a.locked_until<=clock_timestamp())
+          a.active AND t.active AND a.issuer IS NULL AND (a.locked_until IS NULL OR a.locked_until<=clock_timestamp())
          FROM elembra.accounts a JOIN elembra.tenants t USING(tenant_id)
          WHERE a.tenant_id=$1 AND a.login=$2 FOR UPDATE OF a FOR SHARE OF t",
     )
@@ -155,7 +168,7 @@ pub async fn login(
     let verified =
         blocking(move || Ok(PasswordHasher::verify(&password, &hash).unwrap_or(false))).await?;
     let id = id.ok_or(Error::Denied)?;
-    if !verified {
+    if !verified || !factors::verify(&mut tx, tenant, id, proof).await? {
         sqlx::query(
             "UPDATE elembra.accounts SET failures=(failures+1)%5,
             locked_until=CASE WHEN failures=4 THEN clock_timestamp()+interval '15 minutes' END
@@ -176,6 +189,10 @@ pub async fn login(
     .bind(id)
     .execute(&mut *tx)
     .await?;
+    issue(tx, tenant, id).await
+}
+
+async fn issue(mut tx: Tx, tenant: Uuid, id: Uuid) -> Result<Session> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|_| Error::Unavailable)?;
     let token = hex::encode(bytes);
@@ -275,4 +292,11 @@ pub async fn logout(pool: &PgPool, tenant: Uuid, token: &str) -> Result<()> {
     .await?;
     tx.commit().await?;
     Ok(())
+}
+
+/// Revalidate and lock principal rows in the same transaction as the resource operation.
+pub async fn authorized(pool: &PgPool, tenant: Uuid, token: &str) -> Result<(Tx, Principal)> {
+    let mut tx = scoped(pool, tenant).await?;
+    let principal = resolve(&mut tx, tenant, token).await?;
+    Ok((tx, principal))
 }

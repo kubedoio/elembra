@@ -26,6 +26,7 @@ class Rehearsal(unittest.TestCase):
             )
             return psycopg.conninfo.make_conninfo(os.environ["TEST_DSN"], dbname=name)
 
+        self.create = create
         self.source = create("snapshot_")
         self.target = create("elembra_rehearsal_")
         temp = tempfile.TemporaryDirectory()
@@ -194,4 +195,77 @@ class Rehearsal(unittest.TestCase):
         for tenant in [t, self.tenant]:
             self.assertEqual(
                 (self.out / str(tenant) / "blobs" / digest).read_bytes(), b"# Markdown"
+            )
+
+    def test_quarantine_and_restore(self):
+        import shutil
+        import subprocess
+
+        from tools.quarantine import load
+
+        self.run_copy()
+        dest = self.create("elembra_quarantine_")
+        stats = load(self.target, dest, self.out)
+        self.assertEqual(stats, {"disabled_accounts": 1, "files": 1, "versions": 2})
+        restored = self.create("restore_")
+        dump = self.out.parent / "backup.dump"
+        copy = self.out.parent / "snapshot"
+        shutil.copytree(self.out, copy)
+
+        def run(tool, dsn, *args):
+            env = os.environ.copy()
+            for k, v in psycopg.conninfo.conninfo_to_dict(dsn).items():
+                env["PGDATABASE" if k == "dbname" else "PG" + k.upper()] = v
+            subprocess.run([tool, *args], env=env, check=True)
+
+        run("pg_dump", dest, "-Fc", "--no-owner", "--no-acl", "-f", str(dump))
+        run(
+            "pg_restore",
+            restored,
+            "--exit-on-error",
+            "--single-transaction",
+            "--no-owner",
+            "--no-acl",
+            "-d",
+            psycopg.conninfo.conninfo_to_dict(restored)["dbname"],
+            str(dump),
+        )
+        with psycopg.connect(restored) as db:
+            db.execute(
+                "SELECT set_config('elembra.tenant_id',%s,true)", (str(self.tenant),)
+            )
+            self.assertEqual(
+                db.execute("SELECT active,role FROM elembra.accounts").fetchall(),
+                [(False, "member")],
+            )
+            self.assertEqual(
+                db.execute("SELECT count(*) FROM elembra.grants").fetchone(), (0,)
+            )
+            self.assertEqual(
+                db.execute(
+                    "SELECT name,trashed FROM elembra.items WHERE kind='note'"
+                ).fetchone(),
+                ("a.md", True),
+            )
+            rows = db.execute(
+                "SELECT hash,body FROM elembra.versions ORDER BY revision"
+            ).fetchall()
+            self.assertEqual([body for _, body in rows], ["previous", "# Markdown"])
+            for digest, body in rows:
+                self.assertEqual(
+                    (copy / str(self.tenant) / "blobs" / digest).read_bytes(),
+                    body.encode(),
+                )
+
+    def test_quarantine_rechecks_mirror(self):
+        from tools.quarantine import load
+
+        self.run_copy()
+        dest = self.create("elembra_quarantine_")
+        next((self.out / str(self.tenant) / "blobs").iterdir()).write_bytes(b"damaged")
+        with self.assertRaises(ValueError):
+            load(self.target, dest, self.out)
+        with psycopg.connect(dest) as db:
+            self.assertIsNone(
+                db.execute("SELECT to_regnamespace('elembra')").fetchone()[0]
             )

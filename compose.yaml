@@ -1,0 +1,46 @@
+name: elembra-preview
+services:
+  db:
+    image: postgres:16-bookworm
+    environment:
+      POSTGRES_DB: elembra
+      POSTGRES_USER: operator
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set a unique hexadecimal password}
+      APP_PASSWORD: ${APP_PASSWORD:?Set a different hexadecimal password}
+    volumes:
+      - database:/var/lib/postgresql/data
+      - ./deploy/init.sh:/docker-entrypoint-initdb.d/10-init.sh:ro
+      - ./deploy/runtime.sql:/runtime.sql:ro
+      - ./migrations/runtime:/schema:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "operator", "-d", "elembra"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+  app:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://elembra_app:${APP_PASSWORD}@db/elembra?sslmode=disable
+      FACTOR_KEY: ${FACTOR_KEY:?Generate 32 random bytes in hex}
+      BIND: 0.0.0.0:8080
+      ORIGIN: http://127.0.0.1:8080
+      LOCAL_BLOBS: /objects
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - objects:/objects
+  operator:
+    profiles: [operator]
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://operator:${DB_PASSWORD}@db/elembra?sslmode=disable
+      FACTOR_KEY: ${FACTOR_KEY}
+volumes:
+  database:
+  objects:
