@@ -1,0 +1,33 @@
+name: Elembra checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24'
+      - name: Prepare tools
+        run: |
+          rustup component add clippy rustfmt
+          python3 -m venv .venv
+          .venv/bin/python -m pip install -r tools/requirements.txt
+      - name: Test with a disposable socket-only PostgreSQL cluster
+        run: |
+          set -eu
+          export PATH="$PWD/.venv/bin:/usr/lib/postgresql/16/bin:$PATH"
+          export PGHOST="$(mktemp -d)"
+          export TEST_DSN="dbname=postgres"
+          initdb -D "$PGHOST/data" --auth-local=trust --auth-host=reject --encoding=UTF8 --locale=C
+          pg_ctl -D "$PGHOST/data" -l "$PGHOST/log" -o "-k $PGHOST -c listen_addresses=" start
+          trap 'pg_ctl -D "$PGHOST/data" stop' EXIT
+          ./tools/check.sh
