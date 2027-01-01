@@ -23,18 +23,10 @@ class Identity(unittest.TestCase):
         admin.execute(sql.SQL("CREATE DATABASE {}").format(database))
         self.addCleanup(admin.execute, sql.SQL("DROP DATABASE {}").format(database))
         with psycopg.connect(os.environ["TEST_DSN"], dbname=name) as db:
-            db.execute(Path("migrations/runtime/0001_identity.sql").read_text())
-            db.execute(
-                sql.SQL("""
-                GRANT USAGE ON SCHEMA elembra TO {0};
-                GRANT SELECT ON ALL TABLES IN SCHEMA elembra TO {0};
-                GRANT UPDATE (name) ON elembra.tenants TO {0};
-                GRANT INSERT (tenant_id, account_id, login, password_hash),
-                      UPDATE (active,failures,locked_until) ON elembra.accounts TO {0};
-                GRANT INSERT (tenant_id,account_id,digest), UPDATE (revoked_at)
-                      ON elembra.sessions TO {0};
-                """).format(user)
-            )
+            for migration in sorted(Path("migrations/runtime").glob("*.sql")):
+                db.execute(migration.read_text())
+            grants = Path("deploy/runtime.sql").read_text()
+            db.execute(grants.replace(':"runtime"', user.as_string(db)))
         env = os.environ.copy()
         for k, v in admin.info.get_parameters().items():
             if k in ("host", "port", "user"):

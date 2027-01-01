@@ -16,8 +16,6 @@ Logins use lowercase ASCII within a tenant. New passwords require at least 15 ch
 
 Opaque sessions expire after eight hours. Only the SHA-256 digest of a random 32-byte token is persisted. Never log the exposed token. Logout revokes that session. Changes to account status, password hash, role or tenant status revoke affected sessions in the same transaction. Re-enabling an account cannot reactivate old credentials.
 
-## Remaining release gates
+## Additional safeguards
 
-The policy numbers are development defaults. Review them before rollout. Complete MFA, OIDC, recovery, password changes, session cleanup, audit events, request-level throttling, CSRF and cookie handling before public exposure. Review lock contention under concurrent logins. Current enrollment hashes while holding transaction locks. Authorization for actual documents and shares is still pending. No production security approval is implied.
-
-Run tools/check.sh against a disposable cluster. Cargo skips the PostgreSQL scenario in its standalone pass. The Python harness immediately runs it with a temporary database and a restricted role in the full suite.
+The second migration introduces encrypted TOTP seeds, replay checks, single-use recovery codes and explicit OIDC subject mapping. The server requires a restricted database login. Membership administration conveys no access to another account’s files. See [the preview guide](preview.md) for limits. The local test harness explicitly runs the Rust database scenario skipped in standalone cargo test.

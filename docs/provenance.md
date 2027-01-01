@@ -16,10 +16,12 @@ The storage crate imports memory, integration events and resource authorization.
 
 The 357 SQLx metadata files, old server, existing deployment manifests and mixed application UI remain upstream. Regenerate metadata for reviewed queries. The path helpers resolve legacy layouts for compatibility only. They are never authority to access a file.
 
-## Outstanding gates before any deployment
+## Initial extraction backlog (see qualification.md for current status)
 
 - Reconcile inherited requirements with RustShare #742 and the confidential process in #807 through the authorized owners. No clearance is implied by this extraction.
 - Implement account enrollment, OIDC, MFA and session revocation (#792), tenant-scoped repositories and authorization (#793, #804–806). Review inherited privileges before activation.
 - Implement actual file operations, search, sharing and revocation, audit (#772), content isolation (#744), storage protection (#745), deployment configuration (#757) and the web interface.
 - Test full source restores, audit retention, administrative assignments, unsupported records, disabled accounts, public link reissue, rollback and identity recovery. Verify all object versions against a consistent snapshot.
 - Qualify upgrades and signed artifacts (#611, #644) and independent review (#791). Keep external integrations excluded. No RustShare issue is closed by this import.
+
+The preview also carries forward docs/assets/branding/elembra-mark.svg from the pinned source as apps/web/static/mark.svg.

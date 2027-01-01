@@ -21,6 +21,11 @@ jobs:
           rustup component add clippy rustfmt
           python3 -m venv .venv
           .venv/bin/python -m pip install -r tools/requirements.txt
+      - name: Build web workspace
+        working-directory: apps/web
+        run: |
+          npm ci --ignore-scripts --no-fund --no-audit
+          npm run build
       - name: Test with a disposable socket-only PostgreSQL cluster
         run: |
           set -eu
@@ -31,3 +36,14 @@ jobs:
           pg_ctl -D "$PGHOST/data" -l "$PGHOST/log" -o "-k $PGHOST -c listen_addresses=" start
           trap 'pg_ctl -D "$PGHOST/data" stop' EXIT
           ./tools/check.sh
+          .venv/bin/python -m pip install playwright
+          CHROME_BIN="$(command -v google-chrome)" python tests/browser.py
+  compose:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build preview and check persistence across container recreation
+        run: bash tools/compose-test.sh
