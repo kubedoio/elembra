@@ -25,6 +25,7 @@ jobs:
         working-directory: apps/web
         run: |
           npm ci --ignore-scripts --no-fund --no-audit
+          npm audit --audit-level=low
           npm run build
       - name: Test with a disposable socket-only PostgreSQL cluster
         run: |
