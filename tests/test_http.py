@@ -10,6 +10,7 @@ import tempfile
 import time
 import unittest
 import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote
 
@@ -22,6 +23,7 @@ class Web(unittest.TestCase):
         admin = psycopg.connect(os.environ["TEST_DSN"], autocommit=True)
         self.addCleanup(admin.close)
         name = "web_" + uuid.uuid4().hex
+        self.db_name = name
         role = "app_" + uuid.uuid4().hex
         pw = secrets.token_hex(24)
         admin.execute(
@@ -230,3 +232,80 @@ class Web(unittest.TestCase):
         self.call(
             "POST", "/api/public", {**access, "password": grant["password"]}, status=404
         )
+
+    def test_individual_share_management_and_expiration(self):
+        owner = self.login(self.a)
+        outside = self.login(self.b)
+        self.call(
+            "POST",
+            "/api/members",
+            {"username": "reader", "password": self.password},
+            owner,
+        )
+        reader = self.login(self.a, "reader")
+        note = self.call(
+            "POST", "/api/items?kind=note&name=Manage.md", b"share", owner
+        )["id"]
+        item = f"/api/items/{note}"
+
+        for days in (0, 31):
+            self.call(
+                "POST",
+                item + "/shares",
+                {"public": True, "expires_in_days": days},
+                owner,
+                400,
+            )
+        self.call(
+            "POST",
+            item + "/shares",
+            {"public": False, "recipient": "reader", "expires_in_days": 14},
+            owner,
+        )
+        link = self.call("POST", item + "/shares", {"public": True}, owner)["link"]
+        access = {"tenant": self.a, "token": link.split(".")[-1]}
+        expired_link = self.call(
+            "POST", item + "/shares", {"public": True}, owner
+        )
+
+        with psycopg.connect(os.environ["TEST_DSN"], dbname=self.db_name) as db:
+            db.execute(
+                "UPDATE elembra.grants SET expires_at=clock_timestamp()-interval '1 second' WHERE tenant_id=%s AND id=%s",
+                (self.a, expired_link["id"]),
+            )
+        grants = self.call("GET", item + "/shares", None, owner)["grants"]
+        self.assertEqual(len(grants), 3)
+        recipient = next(grant for grant in grants if grant["kind"] == "recipient")
+        public = next(
+            grant
+            for grant in grants
+            if grant["kind"] == "public" and grant["id"] != expired_link["id"]
+        )
+        now = datetime.now(timezone.utc)
+        custom = datetime.fromisoformat(recipient["expires_at"]).astimezone(timezone.utc)
+        default = datetime.fromisoformat(public["expires_at"]).astimezone(timezone.utc)
+        self.assertGreater(custom - now, timedelta(days=13, hours=23))
+        self.assertLess(custom - now, timedelta(days=14, minutes=1))
+        self.assertGreater(default - now, timedelta(days=6, hours=23))
+        self.assertLess(default - now, timedelta(days=7, minutes=1))
+        expired = next(grant for grant in grants if grant["id"] == expired_link["id"])
+        self.assertTrue(expired["expired"])
+        self.call(
+            "POST",
+            "/api/public",
+            {"tenant": self.a, "token": expired_link["link"].split(".")[-1]},
+            status=404,
+        )
+        self.call("GET", item + "/shares", None, reader, 404)
+        self.call(
+            "DELETE", item + "/shares/" + recipient["id"], None, outside, 404
+        )
+        self.assertEqual(len(self.call("GET", item + "/shares", None, owner)["grants"]), 3)
+
+        self.call("DELETE", item + "/shares/" + public["id"], None, owner, 204)
+        self.call("POST", "/api/public", access, status=404)
+        self.assertCountEqual(
+            [grant["id"] for grant in self.call("GET", item + "/shares", None, owner)["grants"]],
+            [recipient["id"], expired_link["id"]],
+        )
+        self.assertEqual(self.call("GET", item, None, reader), b"share")

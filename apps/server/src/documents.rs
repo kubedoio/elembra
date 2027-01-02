@@ -5,7 +5,11 @@ pub fn routes() -> Router<Shared> {
         .route("/api/items", get(list).post(create))
         .route("/api/items/{id}", get(read).put(save).patch(change))
         .route("/api/items/{id}/history", get(history))
-        .route("/api/items/{id}/shares", post(share).delete(revoke))
+        .route(
+            "/api/items/{id}/shares",
+            get(shares).post(share).delete(revoke),
+        )
+        .route("/api/items/{id}/shares/{grant}", delete(revoke_one))
         .route("/api/public", post(public))
 }
 struct Access {
@@ -295,6 +299,42 @@ struct Grant {
     group: Option<String>,
     password: Option<String>,
     public: bool,
+    expires_in_days: Option<i32>,
+}
+#[derive(sqlx::FromRow, Serialize)]
+struct ShareEntry {
+    id: Uuid,
+    kind: String,
+    recipient: Option<String>,
+    group_name: Option<String>,
+    protected: bool,
+    expired: bool,
+    expires_at: String,
+}
+async fn shares(
+    State(a): State<Shared>,
+    h: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>> {
+    let mut x = Access::new(&a, &h).await?;
+    x.owner(id).await?;
+    let grants: Vec<ShareEntry> = sqlx::query_as(
+        "SELECT g.id,
+         CASE WHEN g.digest IS NOT NULL THEN 'public' WHEN g.recipient IS NOT NULL THEN 'recipient' ELSE 'group' END AS kind,
+         a.login AS recipient, gr.name AS group_name, g.password_hash IS NOT NULL AS protected,
+         g.expires_at<=clock_timestamp() AS expired,
+         g.expires_at::text AS expires_at
+         FROM elembra.grants g
+         LEFT JOIN elembra.accounts a ON (a.tenant_id,a.account_id)=(g.tenant_id,g.recipient)
+         LEFT JOIN elembra.groups gr ON (gr.tenant_id,gr.id)=(g.tenant_id,g.group_id)
+         WHERE g.tenant_id=$1 AND g.item=$2 AND NOT g.revoked ORDER BY g.expires_at,g.id",
+    )
+    .bind(x.t)
+    .bind(id)
+    .fetch_all(&mut *x.tx)
+    .await?;
+    x.tx.commit().await?;
+    Ok(Json(json!({"grants": grants})))
 }
 async fn share(
     State(a): State<Shared>,
@@ -304,6 +344,7 @@ async fn share(
 ) -> Result<Json<Value>> {
     let mut x = Access::new(&a, &h).await?;
     let item = x.owner(id).await?;
+    let expires_in_days = g.expires_in_days.unwrap_or(7);
     if item.trashed
         || item.kind == "folder"
         || usize::from(g.public)
@@ -311,6 +352,7 @@ async fn share(
             + usize::from(g.group.is_some())
             != 1
         || (!g.public && g.password.is_some())
+        || !(1..=30).contains(&expires_in_days)
     {
         return Err(BAD);
     }
@@ -340,12 +382,15 @@ async fn share(
     let digest = token
         .as_ref()
         .map(|s| Sha256::digest(s.as_bytes()).to_vec());
-    sqlx::query("INSERT INTO elembra.grants(tenant_id,id,item,recipient,digest,group_id,password_hash,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,now()+interval '7 days')")
-        .bind(x.t).bind(Uuid::new_v4()).bind(id).bind(who).bind(digest).bind(group).bind(password).execute(&mut *x.tx).await?;
+    let grant_id = Uuid::new_v4();
+    let expires_at: String = sqlx::query_scalar("INSERT INTO elembra.grants(tenant_id,id,item,recipient,digest,group_id,password_hash,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,now()+make_interval(days => $8)) RETURNING expires_at::text")
+        .bind(x.t).bind(grant_id).bind(id).bind(who).bind(digest).bind(group).bind(password).bind(expires_in_days).fetch_one(&mut *x.tx).await?;
     let fragment = if protected { "locked" } else { "share" };
     let link = token.map(|s| format!("{}/#{fragment}={}.{s}", a.origin, x.t));
     x.finish(id, "share").await?;
-    Ok(Json(json!({"link":link})))
+    Ok(Json(
+        json!({"id":grant_id,"link":link,"expires_at":expires_at}),
+    ))
 }
 async fn revoke_all(x: &mut Access, id: Uuid) -> Result<()> {
     sqlx::query(
@@ -362,6 +407,29 @@ async fn revoke(State(a): State<Shared>, h: HeaderMap, Path(id): Path<Uuid>) -> 
     x.owner(id).await?;
     revoke_all(&mut x, id).await?;
     x.finish(id, "revoke").await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+async fn revoke_one(
+    State(a): State<Shared>,
+    h: HeaderMap,
+    Path((id, grant)): Path<(Uuid, Uuid)>,
+) -> Result<StatusCode> {
+    let mut x = Access::new(&a, &h).await?;
+    x.owner(id).await?;
+    let changed = sqlx::query(
+        "UPDATE elembra.grants SET revoked=true
+         WHERE tenant_id=$1 AND item=$2 AND id=$3 AND NOT revoked",
+    )
+    .bind(x.t)
+    .bind(id)
+    .bind(grant)
+    .execute(&mut *x.tx)
+    .await?
+    .rows_affected();
+    if changed != 1 {
+        return Err(MISSING);
+    }
+    x.finish(id, "revoke-share").await?;
     Ok(StatusCode::NO_CONTENT)
 }
 #[derive(Deserialize)]

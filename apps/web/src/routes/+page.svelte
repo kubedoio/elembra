@@ -24,7 +24,9 @@
   let shared = null,
     linkPassword = "",
     shareType = "recipient",
-    remove = false;
+    remove = false,
+    expiresDays = 7,
+    grants = [];
   async function getShared() {
     const resp = await api("public", "POST", {
       ...shared,
@@ -223,7 +225,17 @@
     link = "";
     person = "";
     secret = "";
+    expiresDays = 7;
     value = type === "Rename" ? i.name : "";
+    if (type === "Share") {
+      try {
+        grants = (await api("items/" + i.id + "/shares")).grants;
+      } catch (e) {
+        selected = null;
+        action = "";
+        throw e;
+      }
+    }
     if (type === "History") {
       try {
         versions = await api("items/" + i.id + "/history");
@@ -266,17 +278,35 @@
     }
   }
   async function grant(isPublic) {
+    const protectedLink = isPublic && Boolean(secret);
     const result = await api(
       "items/" + selected.id + "/shares",
       "POST",
       isPublic
-        ? { public: true, password: secret || undefined }
-        : { public: false, [shareType]: value },
+        ? { public: true, password: secret || undefined, expires_in_days: expiresDays }
+        : { public: false, [shareType]: value, expires_in_days: expiresDays },
     );
     if (isPublic) {
       link = result.link;
       secret = "";
+      grants = [
+        ...grants,
+        {
+          id: result.id,
+          kind: "public",
+          recipient: null,
+          group_name: null,
+          protected: protectedLink,
+          expired: false,
+          expires_at: result.expires_at,
+        },
+      ];
     } else modal.close();
+    await refresh();
+  }
+  async function revokeGrant(grant) {
+    await api("items/" + selected.id + "/shares/" + grant.id, "DELETE");
+    grants = grants.filter((entry) => entry.id !== grant.id);
     await refresh();
   }
   async function restore(revision) {
@@ -677,10 +707,41 @@
           {action === "Groups"
             ? "Update membership"
             : action === "Share"
-              ? "Share read-only · 7 days"
+              ? "Share read-only"
               : action}
         </button>
         {#if action === "Share"}
+          <label>
+            Expires in days<input
+              type="number"
+              min="1"
+              max="30"
+              step="1"
+              required
+              bind:value={expiresDays}
+            />
+          </label>
+          <h3>Shares</h3>
+          {#each grants as grant (grant.id)}
+            <div class="bar">
+              <span>
+                {grant.kind === "public"
+                  ? grant.protected
+                    ? "Password protected link"
+                    : "Public link"
+                  : grant.kind === "group"
+                    ? "Group · " + grant.group_name
+                    : "Member · " + grant.recipient}
+                <br /><small>{grant.expired ? "Expired " : "Expires "}{grant.expires_at}</small>
+              </span>
+              <button
+                type="button"
+                disabled={busy}
+                aria-label={`Revoke share with ${grant.recipient || grant.group_name || grant.kind}`}
+                on:click={() => run(() => revokeGrant(grant))}
+              >Revoke</button>
+            </div>
+          {:else}<p>No shares.</p>{/each}
           <label>
             Optional link password<input
               type="password"
@@ -691,10 +752,10 @@
           </label>
           <button
             type="button"
-            disabled={busy || (secret.length > 0 && secret.length < 15)}
+            disabled={busy || Boolean(link) || (secret.length > 0 && secret.length < 15)}
             on:click={() => run(() => grant(true))}
           >
-            Create public link · 7 days
+            Create public link
           </button>
           {#if link}<input
               aria-label="Public link"
