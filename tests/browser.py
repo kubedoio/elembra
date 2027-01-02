@@ -34,6 +34,7 @@ try:
         p.get_by_role("button", name="Create public link", exact=False).click()
         p.get_by_label("Public link", exact=True).wait_for()
         link = p.get_by_label("Public link", exact=True).input_value()
+        p.get_by_text("Password protected link", exact=False).wait_for()
         p.get_by_role("button", name="Close", exact=True).click()
         recipient = b.new_page()
         recipient.set_default_timeout(10000)
@@ -43,6 +44,15 @@ try:
             recipient.get_by_role("button", name="Download").click()
         assert downloaded.value.path().read_text().endswith("Saved text")
         recipient.close()
+        p.reload()
+        p.get_by_title("Share").click()
+        revokers = p.get_by_role("button", name="Revoke share with public")
+        revokers.first.wait_for()
+        assert revokers.count() == 1
+        revokers.click()
+        revokers.first.wait_for(state="detached")
+        assert revokers.count() == 0
+        p.get_by_role("button", name="Close", exact=True).click()
         p.get_by_title("Move to trash").click()
         p.get_by_role("button", name="Trash", exact=True).click()
         p.get_by_role("button", name="Restore", exact=True).click()
