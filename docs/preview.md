@@ -40,4 +40,16 @@ A public link can have a password of at least 15 characters. Share the password 
 
 For verified local account recovery, a trusted operator can supply the replacement password over standard input to `docker compose run --rm -T operator reset-password WORKSPACE_UUID LOGIN`. This revokes sessions and resets the login failure counter. The second factor remains required. Disabled and OIDC accounts are excluded.
 
-The existing preview schema through 0003 needs 0004_sharing.sql and the updated runtime grants before starting this version. Back up the database and objects first. Stop the app. In an isolated clone, use psql as schema owner with `-1 -v ON_ERROR_STOP=1 -v runtime=elembra_app -f migrations/runtime/0004_sharing.sql -f deploy/runtime.sql` against the intended database. Fresh Compose volumes apply these during initialization. Rebuilding the application does not migrate an existing volume.
+For an existing preview database, back up the database and objects first, then stop the app. Apply migrations matching the current schema version as the schema owner in an isolated clone. From schema 0003, run:
+
+```sh
+psql -1 -v ON_ERROR_STOP=1 -v runtime=elembra_app -f migrations/runtime/0004_sharing.sql -f migrations/runtime/0005_search.sql -f deploy/runtime.sql
+```
+
+From schema 0004, run:
+
+```sh
+psql -1 -v ON_ERROR_STOP=1 -v runtime=elembra_app -f migrations/runtime/0005_search.sql -f deploy/runtime.sql
+```
+
+Fresh Compose volumes apply all migrations during initialization. Rebuilding the application does not migrate an existing volume.

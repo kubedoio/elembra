@@ -90,14 +90,14 @@ async fn list(
     }
     let mut x = Access::new(&a, &h).await?;
     let rows:Vec<Entry>=sqlx::query_as("WITH visible AS (
-        SELECT i.*,i.owner_id=$2 AS owned,coalesce(v.size,0) AS size,v.body,
+        SELECT i.*,i.owner_id=$2 AS owned,coalesce(v.size,0) AS size,
         EXISTS(SELECT 1 FROM elembra.grants g WHERE g.tenant_id=i.tenant_id AND g.item=i.id
         AND (i.owner_id=$2 OR g.recipient=$2 OR elembra.in_group($1,g.group_id,$2)) AND NOT g.revoked AND g.expires_at>clock_timestamp()) AS shared
         FROM elembra.items i LEFT JOIN elembra.versions v ON (i.tenant_id,i.id,i.revision)=(v.tenant_id,v.item,v.revision)
         WHERE i.tenant_id=$1 AND EXISTS(SELECT 1 FROM elembra.accounts o WHERE o.tenant_id=i.tenant_id AND o.account_id=i.owner_id AND o.active))
         SELECT id,name,CASE WHEN owned THEN parent END AS parent,kind,revision,trashed,owned,size,shared
         FROM visible WHERE (owned OR (shared AND NOT trashed)) AND
-        ($3='' OR strpos(lower(name),lower($3))>0 OR strpos(lower(body),lower($3))>0)
+        ($3='' OR search_vector @@ plainto_tsquery('simple',$3))
         ORDER BY modified_at DESC,id")
         .bind(x.t).bind(x.u).bind(s.q).fetch_all(&mut *x.tx).await?;
     x.tx.commit().await?;
@@ -139,7 +139,9 @@ async fn version(a: &App, x: &mut Access, item: &Item, bytes: Bytes) -> Result<(
         Err(_) => return Err(BUSY),
     }
     sqlx::query("INSERT INTO elembra.versions(tenant_id,item,revision,hash,size,body) VALUES($1,$2,$3,$4,$5,$6)")
-        .bind(x.t).bind(item.id).bind(item.revision).bind(hash).bind(size).bind(body).execute(&mut *x.tx).await?;
+        .bind(x.t).bind(item.id).bind(item.revision).bind(hash).bind(size).bind(&body).execute(&mut *x.tx).await?;
+    sqlx::query("UPDATE elembra.items SET search_vector=to_tsvector('simple',replace(name,'.',' ') || ' ' || coalesce($3,'')) WHERE tenant_id=$1 AND id=$2")
+        .bind(x.t).bind(item.id).bind(body).execute(&mut *x.tx).await?;
     Ok(())
 }
 async fn verified(a: &App, t: Uuid, hash: &str, size: i64) -> Result<Bytes> {
@@ -183,8 +185,11 @@ async fn create(
     };
     sqlx::query("INSERT INTO elembra.items(tenant_id,id,owner_id,parent,name,kind,revision) VALUES($1,$2,$3,$4,$5,$6,1)")
         .bind(x.t).bind(item.id).bind(x.u).bind(item.parent).bind(&item.name).bind(&item.kind).execute(&mut *x.tx).await?;
-    if item.kind != "folder" {
-        version(&a, &mut x, &item, bytes).await?
+    if item.kind == "folder" {
+        sqlx::query("UPDATE elembra.items SET search_vector=to_tsvector('simple',replace(name,'.',' ')) WHERE tenant_id=$1 AND id=$2")
+            .bind(x.t).bind(item.id).execute(&mut *x.tx).await?;
+    } else {
+        version(&a, &mut x, &item, bytes).await?;
     }
     x.finish(item.id, "create").await?;
     Ok(Json(item))
@@ -245,7 +250,7 @@ async fn change(
         }
         _ => return Err(BAD),
     }
-    sqlx::query("UPDATE elembra.items SET name=$3,parent=$4,trashed=$5,modified_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2")
+    sqlx::query("UPDATE elembra.items SET name=$3,parent=$4,trashed=$5,modified_at=clock_timestamp(),search_vector=to_tsvector('simple',replace($3,'.',' ') || ' ' || coalesce((SELECT body FROM elembra.versions WHERE tenant_id=$1 AND item=$2 AND revision=elembra.items.revision),'')) WHERE tenant_id=$1 AND id=$2")
         .bind(x.t).bind(id).bind(&item.name).bind(item.parent).bind(item.trashed).execute(&mut *x.tx).await?;
     x.finish(id, &c.action).await?;
     Ok(Json(item))
