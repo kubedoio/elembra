@@ -20,6 +20,7 @@
   import ArrowLeft from "@lucide/svelte/icons/arrow-left";
   import FolderInput from "@lucide/svelte/icons/folder-input";
   import UserPlus from "@lucide/svelte/icons/user-plus";
+  import { clearDraft, draftKey, readDraft, writeDraft } from "./drafts.js";
   import "./workspace.css";
   let shared = null,
     linkPassword = "",
@@ -68,6 +69,9 @@
     upload,
     person = "",
     secret = "";
+  let recoveryMessage = "",
+    staleRecovery = false,
+    recoveryTimer;
   const sections = [
     ["Files", Folder],
     ["Notes", FileText],
@@ -166,11 +170,31 @@
     setTimeout(() => URL.revokeObjectURL(url), 2000);
   }
   function leave() {
-    return draft === original || confirm("Discard unsaved edits?");
+    if (draft === original || confirm("Discard unsaved edits?")) {
+      clearTimeout(recoveryTimer);
+      if (selected?.kind === "note" && !clearDraft(localStorage, draftKey(tenant, username, selected.id)))
+        recoveryMessage = "The saved draft could not be removed from browser storage.";
+      else recoveryMessage = "";
+      return true;
+    }
+    return false;
   }
   function reset() {
     draft = original = "";
     selected = null;
+  }
+  function persistDraft() {
+    if (selected?.kind !== "note" || !selected.owned) return;
+    const key = draftKey(tenant, username, selected.id);
+    if (!writeDraft(localStorage, key, selected.revision, original, draft))
+      recoveryMessage = "Browser storage is unavailable; this draft cannot be recovered after closing the page.";
+  }
+  $: if (selected?.kind === "note" && selected.owned) {
+    draft;
+    original;
+    clearTimeout(recoveryTimer);
+    if (!(draft === original && staleRecovery))
+      recoveryTimer = setTimeout(persistDraft, 400);
   }
   async function navigate(section, dir = null, q = "") {
     if (!leave()) return;
@@ -184,8 +208,21 @@
     const res = await api("items/" + i.id);
     if (i.kind === "file") download(await res.blob(), i.name);
     else {
-      draft = original = await res.text();
+      const content = await res.text();
+      const key = draftKey(tenant, username, i.id);
       selected = i;
+      original = content;
+      draft = readDraft(localStorage, key, i.revision, content) ?? content;
+      staleRecovery = false;
+      recoveryMessage = draft === content ? "" : "Recovered your unsaved draft from this browser.";
+      try {
+        if (draft === content && localStorage.getItem(key)) {
+          staleRecovery = true;
+          recoveryMessage = "A saved draft is based on an older document revision and was kept in this browser. Open the latest revision before copying changes.";
+        }
+      } catch {
+        recoveryMessage = "Browser storage is unavailable; draft recovery is disabled.";
+      }
     }
   }
   async function create(kind, name, body) {
@@ -211,6 +248,10 @@
     );
     selected = { ...updated, owned: true };
     original = snapshot;
+    staleRecovery = false;
+    if (!writeDraft(localStorage, draftKey(tenant, username, selected.id), selected.revision, snapshot, draft))
+      recoveryMessage = "Browser storage is unavailable; this draft cannot be recovered after closing the page.";
+    else recoveryMessage = "";
     await refresh();
   }
   async function promptFor(type, i = null) {
@@ -300,6 +341,7 @@
   }
   function handleUnload(e) {
     if (original !== draft) {
+      persistDraft();
       e.preventDefault();
       e.returnValue = true;
     }
@@ -436,6 +478,7 @@
               Save
             </button>{/if}
         </div>
+        {#if recoveryMessage}<p role="status">{recoveryMessage}</p>{/if}
         <h1>{selected.name}</h1>
         <textarea
           aria-label="Markdown"
