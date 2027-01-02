@@ -1,5 +1,14 @@
 export function draftKey(tenant, username, id) {
-  return `elembra.draft.${encodeURIComponent(tenant)}.${encodeURIComponent(username)}.${id}`;
+  return `elembra.draft.${encodeURIComponent(tenant)}.${encodeURIComponent(username.toLowerCase())}.${id}`;
+}
+
+export function clearDraft(storage, key) {
+  try {
+    storage.removeItem(key);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function readDraft(storage, key, revision, original) {
@@ -15,8 +24,8 @@ export function readDraft(storage, key, revision, original) {
 
 export function writeDraft(storage, key, revision, original, draft) {
   try {
-    if (draft === original) storage.removeItem(key);
-    else storage.setItem(key, JSON.stringify({ revision, original, draft }));
+    if (draft === original) return clearDraft(storage, key);
+    storage.setItem(key, JSON.stringify({ revision, original, draft }));
     return true;
   } catch {
     return false;

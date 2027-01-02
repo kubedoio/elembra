@@ -20,7 +20,7 @@
   import ArrowLeft from "@lucide/svelte/icons/arrow-left";
   import FolderInput from "@lucide/svelte/icons/folder-input";
   import UserPlus from "@lucide/svelte/icons/user-plus";
-  import { draftKey, readDraft, writeDraft } from "./drafts.js";
+  import { clearDraft, draftKey, readDraft, writeDraft } from "./drafts.js";
   import "./workspace.css";
   let shared = null,
     linkPassword = "",
@@ -172,14 +172,9 @@
   function leave() {
     if (draft === original || confirm("Discard unsaved edits?")) {
       clearTimeout(recoveryTimer);
-      if (selected?.kind === "note" && draft !== original) {
-        try {
-          localStorage.removeItem(draftKey(tenant, username, selected.id));
-        } catch {
-          recoveryMessage = "The saved draft could not be removed from browser storage.";
-        }
-      }
-      recoveryMessage = "";
+      if (selected?.kind === "note" && !clearDraft(localStorage, draftKey(tenant, username, selected.id)))
+        recoveryMessage = "The saved draft could not be removed from browser storage.";
+      else recoveryMessage = "";
       return true;
     }
     return false;
@@ -253,7 +248,10 @@
     );
     selected = { ...updated, owned: true };
     original = snapshot;
-    recoveryMessage = "";
+    staleRecovery = false;
+    if (!writeDraft(localStorage, draftKey(tenant, username, selected.id), selected.revision, snapshot, draft))
+      recoveryMessage = "Browser storage is unavailable; this draft cannot be recovered after closing the page.";
+    else recoveryMessage = "";
     await refresh();
   }
   async function promptFor(type, i = null) {
