@@ -30,11 +30,11 @@ OIDC is optional and requires an HTTPS origin, OIDC_ISSUER, OIDC_CLIENT_ID and O
 
 ## Operational limits
 
-The UI uses manual saves and optimistic revisions. Stale writes return 409. Notes are limited to 1 MiB and uploads to 16 MiB. The list is unpaginated. Search scans current names and Markdown text. Sharing is read-only for a named user, a group or a public link recipient, expires after seven days and can be revoked per document. Trash revokes all shares. Restoring does not reinstate them. Only empty folders can be trashed. File versions are retained indefinitely. Hold writes during backup and snapshot the entire PostgreSQL database, matching object tree and factor key together. Restore into an isolated system, reapply restricted grants, invalidate sessions and review links before any access.
+The UI uses manual saves and optimistic revisions. Stale writes return 409. Notes are limited to 1 MiB and uploads to 16 MiB. The list is unpaginated. Search scans current names and Markdown text. Sharing is read-only for a named user, a group or a public link recipient. Each share expires after 1–30 days (7 by default) and can be revoked individually or per document. Trash revokes all shares. Restoring does not reinstate them. Only empty folders can be trashed. File versions are retained indefinitely. Hold writes during backup and snapshot the entire PostgreSQL database, matching object tree and factor key together. Restore into an isolated system, reapply restricted grants, invalidate sessions and review links before any access.
 
 ## Sharing and account recovery
 
-Managers can use Groups to add a user to a named group or remove a membership. The first addition creates the group. Group grants are read-only and use current membership at request time. Removing a member does not remove other independent grants. The service records membership changes. Use Revoke all shares to withdraw all grants for one item.
+Managers can use Groups to add a user to a named group or remove a membership. The first addition creates the group. Group grants are read-only and use current membership at request time. Removing a member does not remove other independent grants. The service records membership changes. Item owners can review and revoke individual shares or revoke all shares for one item.
 
 A public link can have a password of at least 15 characters. Share the password separately. Five failed attempts lock that link for 15 minutes. A valid password resets the failure counter. Passwords cannot be retrieved. Revoke and issue a new link if needed.
 
