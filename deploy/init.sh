@@ -8,6 +8,7 @@ CREATE ROLE elembra_app LOGIN PASSWORD :'app_password';
 \i /schema/0002_credentials.sql
 \i /schema/0003_documents.sql
 \i /schema/0004_sharing.sql
+\i /schema/0005_search.sql
 \set runtime elembra_app
 \i /runtime.sql
 COMMIT;

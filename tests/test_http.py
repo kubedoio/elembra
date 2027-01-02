@@ -152,6 +152,7 @@ class Web(unittest.TestCase):
         self.assertEqual(len(self.call("GET", item + "/history", None, owner)), 2)
         search = "/api/items?q=text"
         self.assertFalse(self.call("GET", search, None, reader)["items"])
+        self.assertFalse(self.call("GET", search, None, outside)["items"])
         self.call(
             "POST", item + "/shares", {"public": False, "recipient": "reader"}, owner
         )
@@ -171,11 +172,16 @@ class Web(unittest.TestCase):
         self.call("PATCH", item, {"action": "move", "parent": None}, owner)
         self.call("PATCH", item, {"action": "rename", "name": "Saved.md"}, owner)
         self.assertEqual(self.call("GET", item, None, owner), b"new text")
+        self.assertEqual(self.call("GET", "/api/items?q=original", None, owner)["items"], [])
+        self.assertEqual(len(self.call("GET", "/api/items?q=new", None, owner)["items"]), 1)
+        self.assertEqual(len(self.call("GET", "/api/items?q=Saved", None, owner)["items"]), 1)
+        self.assertEqual(len(self.call("GET", "/api/items?q=Work", None, owner)["items"]), 1)
         payload = bytes(range(256))
         file = self.call("POST", "/api/items?kind=file&name=data.bin", payload, owner)[
             "id"
         ]
         self.assertEqual(self.call("GET", "/api/items/" + file, None, owner), payload)
+        self.assertEqual(len(self.call("GET", "/api/items?q=data", None, owner)["items"]), 1)
         for obj in (self.root / self.a / "blobs").iterdir():
             if obj.read_bytes() == payload:
                 obj.write_bytes(b"changed")
